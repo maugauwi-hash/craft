@@ -119,6 +119,27 @@ describe('CraftClient.listTemplates', () => {
     expect(url.searchParams.has('limit')).toBe(false);
     expect(url.searchParams.has('offset')).toBe(false);
   });
+
+  it('serializes only supported filters and preserves the plain-array response contract', async () => {
+    const templates = [{ id: 'tpl_1', name: 'Welcome', createdAt: '2024-01-01T00:00:00.000Z' }];
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify(templates), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    const client = new CraftClient({ baseUrl });
+    const result = await client.listTemplates({ category: 'stellar', search: 'wallet' });
+
+    const [requestedUrl] = fetchMock.mock.calls[0] as [string];
+    const url = new URL(requestedUrl);
+    expect(url.searchParams.get('category')).toBe('stellar');
+    expect(url.searchParams.get('search')).toBe('wallet');
+    expect([...url.searchParams.keys()]).toEqual(['category', 'search']);
+    expect(result).toEqual(templates);
+    expect(Array.isArray(result)).toBe(true);
+  });
 });
 
 describe('CraftClient.getUser', () => {

@@ -1,6 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 
+const mockCapture = vi.fn();
+vi.mock('@/lib/webhook-dlq/dead-letter-queue', () => ({
+    webhookDLQ: {
+        registerProcessor: vi.fn(),
+        capture: mockCapture,
+    },
+}));
+
 // --- Stripe client mock ---
 const mockConstructEvent = vi.fn();
 vi.mock('@/lib/stripe/client', () => ({
@@ -100,6 +108,24 @@ describe('POST /api/webhooks/stripe', () => {
         expect(mockHandleWebhook).not.toHaveBeenCalled();
     });
 
+    it('replays a locally captured event from the original raw request payload into the DLQ on persistent failure', async () => {
+        const payload = JSON.stringify({ id: 'evt_local_replay', type: 'checkout.session.completed', data: { object: { id: 'cs_local' } } });
+        mockConstructEvent.mockReturnValue(fakeEvent('checkout.session.completed'));
+        mockHandleWebhook.mockRejectedValue(new Error('local replay failure'));
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+        const { POST } = await import('./route');
+        const res = await POST(makeRequest(payload, VALID_SIG));
+
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ received: true, dlq: true });
+        expect(mockConstructEvent).toHaveBeenCalledWith(payload, VALID_SIG, WEBHOOK_SECRET);
+        expect(mockHandleWebhook).toHaveBeenCalledTimes(3);
+        expect(mockCapture).toHaveBeenCalledWith('stripe', 'checkout.session.completed', payload, 'local replay failure', 3);
+        expect(JSON.stringify(await res.clone().json())).not.toContain(payload);
+        errorSpy.mockRestore();
+    });
+
     it.each([
         'checkout.session.completed',
         'customer.subscription.created',
@@ -118,12 +144,16 @@ describe('POST /api/webhooks/stripe', () => {
         expect(mockHandleWebhook).toHaveBeenCalledWith(event);
     });
 
-    it('returns 500 when handleWebhook throws', async () => {
+    it('retries three times and captures a terminal processing failure', async () => {
         mockConstructEvent.mockReturnValue(fakeEvent('checkout.session.completed'));
         mockHandleWebhook.mockRejectedValue(new Error('DB error'));
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const { POST } = await import('./route');
         const res = await POST(makeRequest('{}', VALID_SIG));
-        expect(res.status).toBe(500);
-        expect((await res.json()).error).toBe('Webhook processing failed');
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ received: true, dlq: true });
+        expect(mockHandleWebhook).toHaveBeenCalledTimes(3);
+        expect(mockCapture).toHaveBeenCalledWith('stripe', 'checkout.session.completed', '{}', 'DB error', 3);
+        errorSpy.mockRestore();
     });
 });

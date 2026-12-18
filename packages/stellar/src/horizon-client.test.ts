@@ -8,6 +8,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { HorizonClient, computeBackoffMs, MAX_BACKOFF_DELAY_MS } from './horizon-client';
 import { CircuitBreaker } from './circuit-breaker';
+import { MAINNET_CONFIG, TESTNET_CONFIG } from './__fixtures__/stellar-networks';
 
 const BASE_URL = 'https://horizon-testnet.stellar.org';
 
@@ -169,6 +170,21 @@ describe('CircuitBreaker', () => {
 // ── HorizonClient ─────────────────────────────────────────────────────────────
 
 describe('HorizonClient – successful request', () => {
+  it.each([
+    ['testnet', TESTNET_CONFIG],
+    ['mainnet', MAINNET_CONFIG],
+  ] as const)('uses the %s fixture endpoint and returns a fixture response', async (_network, fixture) => {
+    const account = { id: 'GABC123', sequence: '42' };
+    const mockFetch = vi.fn().mockResolvedValue(makeResponse(200, {}, account));
+    const client = new HorizonClient({ baseUrl: fixture.horizonUrl, _fetch: mockFetch });
+
+    const result = await client.get('/accounts/GABC123');
+
+    expect(mockFetch).toHaveBeenCalledWith(`${fixture.horizonUrl}/accounts/GABC123`, expect.any(Object));
+    expect(result.data).toEqual(account);
+    expect(result.headers).toEqual({});
+  });
+
   it('returns parsed JSON data on HTTP 200', async () => {
     const mockFetch = vi.fn().mockResolvedValue(makeResponse(200, {}, { id: 'account1' }));
     const client = new HorizonClient({ baseUrl: BASE_URL, _fetch: mockFetch });
